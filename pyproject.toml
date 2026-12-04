@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tls-migration-workbench"
+version = "0.1.0"
+description = "Reproducible real TLS hybrid key agreement migration experiments"
+requires-python = ">=3.12"
+license = "MIT"
+
+[project.scripts]
+tls-workbench = "tls_workbench.runner:main"
+
+[tool.setuptools.packages.find]
+include = ["tls_workbench*"]
