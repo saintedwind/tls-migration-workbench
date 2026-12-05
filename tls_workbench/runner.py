@@ -34,7 +34,7 @@ def classify(raw, returncode):
     elif not verified or not group:
         status = "unknown"
     else:
-        status = "hybrid_observed" if group == HYBRID else "classical_observed"
+        status = {HYBRID: "hybrid_observed", "X25519": "classical_observed"}.get(group, "unknown")
     return {"status": status, "negotiated_group": group, "certificate_verified": verified}
 
 
