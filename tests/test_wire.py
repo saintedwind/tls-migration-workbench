@@ -24,18 +24,30 @@ def number(stream, size=2):
     return int.from_bytes(take(stream, size), "big")
 
 
-def selected_group(record):
-    # OpenSSL sends complete hello messages in this lab. A fallback can
-    # include HelloRetryRequest and a compatibility ChangeCipherSpec.
-    for _ in range(3):
-        content_type = number(record, 1)
+def read_hello(record):
+    """Collect a single hello, including a header split across records."""
+    message = bytearray()
+    while True:
+        kind = number(record, 1)
         take(record, 2)  # legacy record version
-        handshake = BytesIO(take(record, number(record)))
-        if content_type == 20:
+        payload = take(record, number(record))
+        if kind == 20 and not message and payload == b"\x01":
             continue
-        if content_type != 22 or number(handshake, 1) != 2:
-            raise ValueError("Expected ServerHello")
-        hello = BytesIO(take(handshake, number(handshake, 3)))
+        if kind != 22 or not payload:
+            raise ValueError("Expected handshake data")
+        message.extend(payload)
+        if len(message) < 4:
+            continue
+        size = int.from_bytes(message[1:4], "big")
+        if message[0] != 2 or size > 65535 + 72 or len(message) > size + 4:
+            raise ValueError("Invalid ServerHello framing")
+        if len(message) == size + 4:
+            return BytesIO(message[4:])
+
+
+def selected_group(record):
+    for _ in range(2):
+        hello = read_hello(record)
         take(hello, 2)  # legacy version
         if take(hello, 32) != hashlib.sha256(b"HelloRetryRequest").digest():
             break
@@ -55,6 +67,24 @@ def selected_group(record):
                 raise ValueError("Invalid server key share length")
             return group
     raise ValueError("Missing server key share")
+
+
+def fragmented(records):
+    """Replay the same plaintext handshake bytes with new record boundaries."""
+    source = BytesIO(records)
+    replay = BytesIO()
+    while source.tell() < len(records):
+        header = take(source, 3)
+        body = take(source, number(source))
+        if header[0] != 22:
+            replay.write(header + len(body).to_bytes(2, "big") + body)
+            continue
+        # Split both the handshake header and the end of the key exchange.
+        for chunk in (body[:2], body[2:-1], body[-1:]):
+            if chunk:
+                replay.write(header + len(chunk).to_bytes(2, "big") + chunk)
+    replay.seek(0)
+    return replay
 
 
 def observe(binary, port, offered, cert):
@@ -78,7 +108,7 @@ def observe(binary, port, offered, cert):
                     if not data:
                         targets[source].shutdown(socket.SHUT_WR)
                         response.seek(0)
-                        return result.result(timeout=6), selected_group(response)
+                        return result.result(timeout=6), response.getvalue()
                     if source is peer:
                         response.write(data)
                     targets[source].sendall(data)
@@ -103,8 +133,10 @@ class WireEvidenceTests(unittest.TestCase):
             ]:
                 with self.subTest(supported=supported, offered=offered):
                     with server(binary, root, supported) as port:
-                        result, group = observe(binary, port, offered, cert)
+                        result, records = observe(binary, port, offered, cert)
                     self.assertEqual(result["returncode"], 0, result)
                     self.assertTrue(result["certificate_verified"])
+                    group = selected_group(BytesIO(records))
+                    self.assertEqual(selected_group(fragmented(records)), group)
                     self.assertEqual(names[group], supported)
                     self.assertEqual(result["negotiated_group"], names[group])
